@@ -4,6 +4,7 @@ import { Helmet } from 'react-helmet-async';
 import { Star, ChevronLeft, ChevronRight, X, Menu, Phone, Mail, MapPin, Instagram, Youtube } from 'lucide-react';
 import heroVideo from '../assets/Home/videokrenke.mp4';
 import { WhatsAppWidget } from '../components/WhatsAppWidget';
+import { enviarLeadAoKrenkeApp } from '../lib/krenkeApp';
 
 const LP_BASE = 'https://lp.krenke.com.br/wp-content/uploads/2026/04';
 const WA_NUMBER = '554733730693';
@@ -306,6 +307,12 @@ export default function LpPage() {
     };
     try {
       await Promise.allSettled([
+        // Krenke App (CRM): contato, card e origem do anúncio. lib/krenkeApp.ts
+        enviarLeadAoKrenkeApp({
+          nome: formData.nome, telefone: formData.telefone, email: formData.email, segmento: formData.segmento,
+          perfil: formData.tipo_cliente, mensagem: formData.mensagem, cidade: city, uf,
+          formulario: 'LP Principal React',
+        }),
         fetch('https://n8n.krenke.com.br/webhook/leads-landingpage', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

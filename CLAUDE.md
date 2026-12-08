@@ -62,7 +62,7 @@ Ações privilegiadas do painel rodam **server-side** com service role (bypassa 
 | `create-user.js` | Bearer + `super` | `admin.inviteUserByEmail` + seta profile |
 | `delete-user.js` | Bearer + `super` | `admin.deleteUser` |
 | `resend-invite.js` | Bearer + `super` | reenvia convite |
-| `submit-lead.js` | público + Turnstile | insere `leads` + cria card na **Goalfy** (CRM) |
+| `submit-lead.js` | público + Turnstile | insere `leads` + manda ao **Krenke App** (CRM, API `leads`) |
 | `submit-application.js` | público + Turnstile | candidatura de vaga (`job_applications`) |
 | `report-url.js` | Bearer + allowlist userIds | resolve URL PowerBI (não expõe no bundle) |
 | `upload-to-r2.js`, `r2-ops.js`, `r2-sync.js` | ⚠️ ver auditoria | R2 upload/delete/sync |
@@ -89,8 +89,12 @@ garantia; RLS via `public.is_sac_staff()`, role `sac` ou `super`; `due_at` calcu
 
 ## Integrações
 
-- **Goalfy CRM** — leads viram cards direto na Goalfy (`submit-lead.js`); board "ENTRADA DE LEAD",
-  etiqueta "Site Novo Krenke". IDs de campos/model hardcoded no arquivo. Env: `GOALFY_TOKEN`.
+- **Krenke App (CRM)** — desde 08/12/2026 (a Goalfy não existe mais; o envio a ela morria). `submit-lead.js` manda
+  cada lead à API `leads` do App (`ezcdgxyxdieyidtoihdz.supabase.co/functions/v1/leads`, modo servidor,
+  `Authorization: Bearer KRENKE_APP_API_KEY`, fonte opcional `KRENKE_APP_FONTE`), com UTMs, `utm_id`, `gclid`/`fbclid`,
+  página, referrer e `id_externo = site-krenke:<leads.id>` (reenvio não duplica). `/lp` e `/lp-animada` (sem Turnstile)
+  mandam pelo navegador com o token público da fonte (`lib/krenkeApp.ts`, `VITE_KRENKE_APP_FONTE_LP`) e seguem mandando
+  ao n8n. Doc da API e da atribuição: KrenkeCRM `docs/api/README.md` e `docs/anuncios/blueberry-utm.md`.
 - **Cloudflare Turnstile** — captcha. Mesma site key (`VITE_TURNSTILE_SITE_KEY`) em login + forms
   públicos (Quote, JobApplication, WhatsApp, Catálogo). Verificação server-side em `verifyTurnstile`
   (`TURNSTILE_SECRET_KEY`). Supabase Auth usava Turnstile como provider de captcha (mesma secret).
@@ -103,16 +107,18 @@ garantia; RLS via `public.is_sac_staff()`, role `sac` ou `super`; `due_at` calcu
   Supabase apesar do subject do invite já estar em PT-BR) — HTML pronto em `email-templates/*.supabase.html`
   (invite, reset-password, confirm-signup; ver gotcha abaixo). Config de template/sender só existe no
   dashboard, não em código.
-- **n8n** — `n8n.krenke.com.br` (webhooks legados; leads migraram pra Goalfy direto).
+- **n8n** — `n8n.krenke.com.br` (webhook `leads-landingpage` ainda recebe as `/lp`; não repassa ao Krenke App).
 - **PowerBI** — dashboards embedados em `/relatorio` e `/marketing`.
 - **Chatwoot** — REMOVIDO do site (widget + CSP). O botão flutuante (`components/ContactLauncher.tsx`) agora abre só o form de WhatsApp.
-- **GTM / Vercel Analytics / Speed Insights** — analytics. UTMs capturados em `lib/utm-tracker.ts`.
+- **GTM / Vercel Analytics / Speed Insights** — analytics. UTMs, `utm_id`, `gclid`/`gbraid`/`wbraid`/`fbclid` e referrer
+  capturados em `lib/utm-tracker.ts` (sessionStorage `krenke_utms`/`krenke_referrer`).
 
 ## Env vars
 
 Frontend (`VITE_*`, embarcado no bundle): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`,
-`VITE_TURNSTILE_SITE_KEY`, `VITE_R2_ACCOUNT_ID`. Serverless (secreto): `SUPABASE_SERVICE_ROLE_KEY`,
-`TURNSTILE_SECRET_KEY`, `GOALFY_TOKEN`, credenciais R2. `.env`/`.env.local` são gitignored.
+`VITE_TURNSTILE_SITE_KEY`, `VITE_R2_ACCOUNT_ID`, `VITE_KRENKE_APP_FONTE_LP` (token público da fonte). Serverless (secreto):
+`SUPABASE_SERVICE_ROLE_KEY`, `TURNSTILE_SECRET_KEY`, `KRENKE_APP_API_KEY`, `KRENKE_APP_FONTE` (opcional), credenciais R2.
+`GOALFY_TOKEN` não é mais usado. `.env`/`.env.local` são gitignored.
 
 ## Segurança
 

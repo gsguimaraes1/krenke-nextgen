@@ -1,124 +1,67 @@
 import { setCors, supabaseAdmin, verifyTurnstile, callerIp } from './_utils.js';
 
-// Public lead submission (quote form, catalog gate and WhatsApp widget).
-// Replaces the direct anon inserts into `leads`: verifies Turnstile, inserts
-// with the service role and fires the n8n webhook server-side so webhook URLs
-// never reach the browser.
+// Public lead submission (quote form, catalog gate, WhatsApp widget and LP 2027).
+// Verifies Turnstile, inserts into `leads` with the service role and sends the
+// lead to the Krenke App (CRM) server-side, so the API key never reaches the browser.
 
 const FORM_TYPES = {
-  orcamento: { source: 'Site Krenke - Orçamento', requireProducts: true },
-  catalogo: { source: 'Acesso Catálogo 2026', requireProducts: false },
-  whatsapp: { source: 'WhatsApp Widget', requireProducts: false },
+  orcamento: { source: 'Site Krenke - Orçamento', requireProducts: true, label: 'Site - Orçamento' },
+  catalogo: { source: 'Acesso Catálogo 2026', requireProducts: false, label: 'Site - Catálogo' },
+  whatsapp: { source: 'WhatsApp Widget', requireProducts: false, label: 'Site - WhatsApp Widget' },
+  lp2027: { source: 'LP 2027', requireProducts: false, label: 'Site - LP 2027' },
 };
 
-// Goalfy CRM — board "ENTRADA DE LEAD 24/25/26" (bd2a3de4-5ce0-4d8e-9188-ba8590b85199).
-// IDs validados via GET /api/boards em 2026-07-17; mesmo modelId usado pelo
-// fluxo n8n "Meta Ads Lead Form Novo".
-const GOALFY_API = 'https://api.goalfy.com.br/api';
-const GOALFY_MODEL_ID = '44be45a2-40fd-4cbd-9a79-274a6a5b0101';
-const GOALFY_FIELD = {
-  name: '83712e9d-f849-4a70-9d08-3285b6f3606f',
-  phone: '4d7ca3aa-31da-4027-b226-32942e7317ad',
-  email: '1c80edc4-5c32-4bfa-ba4a-a6d49a2d237a',
-  city: 'acf97bdf-f66a-4ec7-b169-ec303dba79fd',
-  state: '5827f603-c4b9-4d6a-adde-094ef92b1479',
-  pageUrl: '2289d1be-2d32-43e8-84f5-155acc2c4ef3',
-  message: '99c4aaab-2296-47b5-9ba8-d56b2073ead4',
-  modeloParque: '0f9b864e-0eb9-4ca4-829a-f44a69b91b41',
-  utm_campaign: '3dc440b8-544e-4f4f-9aa5-e47a2e99edd7',
-  utm_medium: 'e7961332-5835-4c04-b46b-73d3594fbd0f',
-  utm_source: '6c077df9-eb40-4277-a136-b75946bc26fd',
-  utm_keyword: '67ade46d-bf86-4468-bed9-4d244b7c55e2',
-  // Listas/selects do formulário "QL | Inb" (IDs do model do board):
-  fonteLead: '35168640-800e-4d77-b307-9fb987254b04',      // "Origem do Lead"
-  segmento: '2f882127-ab59-45c9-992a-c43ed72771b1',       // "Segmento" (list)
-  perfilCliente: 'd627b9bc-cad3-4a7e-a255-66fc9dff23fd',  // "Perfil do Cliente" (PJ/PF/PB)
-};
+// Krenke App (substituiu a Goalfy em 13/11/2026). API de leads: docs/api/README.md do KrenkeCRM.
+// Vercel env: KRENKE_APP_API_KEY (chave "kk_..." de Configurações → Empresa → API, obrigatória) e
+// KRENKE_APP_FONTE (opcional: token/id da fonte que define etapa, etiquetas e título do card).
+const KRENKE_APP_LEADS_URL = 'https://ezcdgxyxdieyidtoihdz.supabase.co/functions/v1/leads';
+// Cliques de anúncio que o navegador repassa (lib/utm-tracker.ts). Não vão para a tabela `leads` do site.
+const CLICK_IDS = ['gclid', 'gbraid', 'wbraid', 'fbclid'];
 
-// Valores do site → opções existentes das listas da Goalfy.
-// Valor sem mapeamento vai como veio (as listas aceitam valores novos).
-const SEGMENT_MAP = {
-  Condominio: 'Condomínio',
-  'Escola Privada': 'Escola privada',
-  Licitacao: 'Licitação',
-  Clinica: 'Hospital',
-};
-const CLIENT_TYPE_MAP = {
-  'Pessoa Física': 'PF',
-  'Pessoa Jurídica': 'PJ',
-  'Órgão Público': 'PB',
-};
-// Etiqueta "Site Novo Krenke", aplicada a todo card vindo do site.
-const GOALFY_TAG_ID = 'bdb07724-0899-437d-8cdf-f4fda7d88321';
-
-async function createGoalfyCard(data, formType, pageUrl) {
-  const token = process.env.GOALFY_TOKEN;
-  if (!token) {
-    console.warn('GOALFY_TOKEN not set — skipping Goalfy card creation');
+async function sendToKrenkeApp(data, formType, extra) {
+  const key = process.env.KRENKE_APP_API_KEY;
+  if (!key) {
+    console.warn('KRENKE_APP_API_KEY not set — skipping Krenke App dispatch');
     return;
   }
-
-  const sourceLabel = { orcamento: 'Site - Orçamento', catalogo: 'Site - Catálogo', whatsapp: 'Site - WhatsApp Widget' }[formType];
-  const messageParts = [`[${sourceLabel}]`];
-  if (data.message) messageParts.push(data.message);
-
-  const push = (fields, key, value) => {
-    if (value) fields.push({ value, fieldInfoId: GOALFY_FIELD[key] });
+  const body = {
+    nome: data.name,
+    telefone: data.phone,
+    email: data.email,
+    perfil: data.client_type,
+    segmento: data.segment,
+    mensagem: data.message,
+    cidade: data.city,
+    uf: data.state,
+    produtos: data.products,
+    pagina: extra.pageUrl,
+    referrer: extra.referrer,
+    utm_source: data.utm_source,
+    utm_medium: data.utm_medium,
+    utm_campaign: data.utm_campaign,
+    utm_term: data.utm_term,
+    utm_content: data.utm_content,
+    utm_id: data.utm_id,
+    ...extra.clicks,
+    origem: 'Site',
+    formulario: FORM_TYPES[formType].label,
+    // Reenvio com o mesmo id não duplica no App.
+    id_externo: extra.leadId ? `site-krenke:${extra.leadId}` : null,
+    fonte: process.env.KRENKE_APP_FONTE || null,
   };
-  const baseFields = [];
-  push(baseFields, 'name', data.name);
-  push(baseFields, 'phone', data.phone.replace(/^\+/, ''));
-  push(baseFields, 'email', data.email);
-  push(baseFields, 'city', data.city);
-  push(baseFields, 'state', data.state);
-  push(baseFields, 'pageUrl', pageUrl);
-  push(baseFields, 'message', messageParts.join('\n'));
-  push(baseFields, 'modeloParque', data.products ? data.products.join(', ') : '');
-  push(baseFields, 'segmento', data.segment ? (SEGMENT_MAP[data.segment] || data.segment) : '');
-  push(baseFields, 'perfilCliente', data.client_type ? (CLIENT_TYPE_MAP[data.client_type] || data.client_type) : '');
-  push(baseFields, 'utm_source', data.utm_source);
-  push(baseFields, 'utm_medium', data.utm_medium);
-  push(baseFields, 'utm_campaign', data.utm_campaign);
-  push(baseFields, 'utm_keyword', data.utm_term);
-
-  const attempt = async (fields) => {
-    const r = await fetch(`${GOALFY_API}/cards/form/`, {
-      method: 'POST',
-      headers: {
-        accept: 'application/json, text/plain, */*',
-        'Content-Type': 'application/json',
-        authorization: `Token ${token}`,
-      },
-      body: JSON.stringify({ modelId: GOALFY_MODEL_ID, fields }),
-    });
-    return r;
-  };
-
-  let resp = await attempt([...baseFields, { value: 'Site', fieldInfoId: GOALFY_FIELD.fonteLead }]);
-  if (!resp.ok) {
-    console.warn(`Goalfy create with fonteLead failed (${resp.status}) — retrying without it`);
-    resp = await attempt(baseFields);
+  for (const k of Object.keys(body)) {
+    const v = body[k];
+    if (v == null || v === '' || (Array.isArray(v) && v.length === 0)) delete body[k];
   }
+  const resp = await fetch(KRENKE_APP_LEADS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10000),
+  });
   if (!resp.ok) {
-    const body = await resp.text().catch(() => '');
-    throw new Error(`Goalfy card creation failed: ${resp.status} ${body.slice(0, 500)}`);
-  }
-
-  // Etiqueta o card criado. Falha aqui não invalida o card — só loga.
-  try {
-    const card = await resp.json();
-    if (card?.id) {
-      const tagResp = await fetch(`${GOALFY_API}/cards/${card.id}/addTag/${GOALFY_TAG_ID}`, {
-        method: 'POST',
-        headers: {
-          accept: 'application/json, text/plain, */*',
-          authorization: `Token ${token}`,
-        },
-      });
-      if (!tagResp.ok) console.warn(`Goalfy addTag failed: ${tagResp.status}`);
-    }
-  } catch (err) {
-    console.error('Goalfy addTag error:', err);
+    const text = await resp.text().catch(() => '');
+    throw new Error(`Krenke App lead failed: ${resp.status} ${text.slice(0, 500)}`);
   }
 }
 
@@ -170,19 +113,27 @@ export default async function handler(req, res) {
     }
 
     const admin = supabaseAdmin();
-    const { error } = await admin.from('leads').insert([data]);
+    const { data: saved, error } = await admin.from('leads').insert([data]).select('id').single();
     if (error) {
       console.error('Lead insert error:', error);
       return res.status(500).json({ error: 'Erro ao salvar. Tente novamente.' });
     }
 
-    // CRM dispatch (server-side): cria o card direto na Goalfy, sem
-    // intermediar via webhook n8n. Falha aqui não pode falhar o envio —
-    // o lead já está salvo no banco.
+    // CRM (Krenke App), server-side. Falha aqui não pode falhar o envio — o lead já está salvo no banco.
+    const clicks = {};
+    for (const k of CLICK_IDS) {
+      const v = opt(lead[k], 300);
+      if (v) clicks[k] = v;
+    }
     try {
-      await createGoalfyCard(data, formType, opt(lead.page_url, 1000));
+      await sendToKrenkeApp(data, formType, {
+        leadId: saved?.id,
+        pageUrl: opt(lead.page_url, 1000),
+        referrer: opt(lead.referrer, 500),
+        clicks,
+      });
     } catch (err) {
-      console.error('Goalfy dispatch error:', err);
+      console.error('Krenke App dispatch error:', err);
     }
 
     return res.status(200).json({ ok: true });
